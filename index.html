@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>掃除ローテーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 min-h-screen">
+<div id="app" class="max-w-2xl mx-auto p-4">
+  <h1 class="text-2xl font-bold text-center text-green-700 mb-1">🧹 掃除ローテーション</h1>
+  <p class="text-center text-gray-500 text-sm mb-4">シェアハウスの週次担当を自動ローテ</p>
+
+  <!-- タブ -->
+  <div class="flex gap-2 mb-4 border-b border-gray-200">
+    <button onclick="showTab('today')" id="tab-today" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-green-600 text-green-700">今週の担当</button>
+    <button onclick="showTab('settings')" id="tab-settings" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-gray-500 hover:text-gray-700">設定</button>
+    <button onclick="showTab('history')" id="tab-history" class="tab-btn px-4 py-2 text-sm font-medium border-b-2 border-transparent text-gray-500 hover:text-gray-700">履歴</button>
+  </div>
+
+  <!-- 今週の担当 -->
+  <div id="tab-today-content">
+    <div id="week-header" class="text-center mb-4">
+      <span class="text-lg font-semibold text-gray-700" id="week-label"></span>
+    </div>
+    <div id="assignment-cards" class="space-y-3"></div>
+    <div class="mt-6 flex gap-3 justify-center">
+      <button onclick="markAllDone()" class="bg-green-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-green-700">全件完了</button>
+      <button onclick="advanceWeek()" class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">次の週へ進む</button>
+    </div>
+  </div>
+
+  <!-- 設定 -->
+  <div id="tab-settings-content" class="hidden">
+    <div class="grid md:grid-cols-2 gap-4">
+      <!-- メンバー -->
+      <div class="bg-white rounded-xl shadow-sm p-4">
+        <h2 class="font-semibold text-gray-700 mb-3">メンバー（最大10名）</h2>
+        <div id="member-list" class="space-y-2 mb-3"></div>
+        <div class="flex gap-2">
+          <input id="member-input" type="text" placeholder="メンバー名を入力" maxlength="20"
+            class="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-400">
+          <button onclick="addMember()" class="bg-green-600 text-white px-3 py-2 rounded-lg text-sm hover:bg-green-700">追加</button>
+        </div>
+      </div>
+      <!-- タスク -->
+      <div class="bg-white rounded-xl shadow-sm p-4">
+        <h2 class="font-semibold text-gray-700 mb-3">タスク</h2>
+        <div id="task-list" class="space-y-2 mb-3"></div>
+        <div class="flex gap-2">
+          <input id="task-input" type="text" placeholder="タスク名を入力" maxlength="20"
+            class="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-400">
+          <button onclick="addTask()" class="bg-green-600 text-white px-3 py-2 rounded-lg text-sm hover:bg-green-700">追加</button>
+        </div>
+      </div>
+    </div>
+    <div class="mt-4 text-center">
+      <button onclick="regenerate()" class="bg-orange-500 text-white px-6 py-2 rounded-lg text-sm hover:bg-orange-600">ローテを再生成</button>
+    </div>
+  </div>
+
+  <!-- 履歴 -->
+  <div id="tab-history-content" class="hidden">
+    <div id="history-list" class="space-y-4"></div>
+  </div>
+</div>
+
+<script>
+const STORAGE_KEY = 'app-factory-cleaning-rotation-roomies-v1';
+
+const DEFAULT_MEMBERS = ['田中', '鈴木', '佐藤'];
+const DEFAULT_TASKS = ['風呂', 'トイレ', '共用部', 'ゴミ出し'];
+
+function load() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || null;
+  } catch { return null; }
+}
+
+function save(data) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+function getWeekLabel(offset) {
+  const now = new Date();
+  const monday = new Date(now);
+  monday.setDate(now.getDate() - now.getDay() + 1 + offset * 7);
+  const sunday = new Date(monday);
+  sunday.setDate(monday.getDate() + 6);
+  const fmt = d => `${d.getMonth()+1}/${d.getDate()}`;
+  return `${monday.getFullYear()}年 第${getWeekNumber(monday)}週 (${fmt(monday)} 〜 ${fmt(sunday)})`;
+}
+
+function getWeekNumber(d) {
+  const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+}
+
+function makeAssignments(members, tasks, weekOffset) {
+  if (!members.length || !tasks.length) return [];
+  const assignments = [];
+  tasks.forEach((task, ti) => {
+    const idx = (ti + weekOffset) % members.length;
+    assignments.push({ task, member: members[idx], done: false });
+  });
+  return assignments;
+}
+
+let state;
+
+function initState() {
+  const loaded = load();
+  if (loaded) {
+    state = loaded;
+  } else {
+    state = {
+      members: DEFAULT_MEMBERS,
+      tasks: DEFAULT_TASKS,
+      weekOffset: 0,
+      currentAssignments: [],
+      history: []
+    };
+    state.currentAssignments = makeAssignments(state.members, state.tasks, 0);
+    save(state);
+  }
+}
+
+function showTab(tab) {
+  ['today','settings','history'].forEach(t => {
+    document.getElementById(`tab-${t}-content`).classList.toggle('hidden', t !== tab);
+    const btn = document.getElementById(`tab-${t}`);
+    if (t === tab) {
+      btn.classList.add('border-green-600','text-green-700');
+      btn.classList.remove('border-transparent','text-gray-500');
+    } else {
+      btn.classList.remove('border-green-600','text-green-700');
+      btn.classList.add('border-transparent','text-gray-500');
+    }
+  });
+  if (tab === 'today') renderToday();
+  if (tab === 'settings') renderSettings();
+  if (tab === 'history') renderHistory();
+}
+
+function renderToday() {
+  document.getElementById('week-label').textContent = getWeekLabel(state.weekOffset);
+  const container = document.getElementById('assignment-cards');
+  if (!state.members.length || !state.tasks.length) {
+    container.innerHTML = '<p class="text-center text-gray-400">設定タブでメンバーとタスクを登録してください</p>';
+    return;
+  }
+  container.innerHTML = state.currentAssignments.map((a, i) => `
+    <div class="bg-white rounded-xl shadow-sm p-4 flex items-center gap-4 ${a.done ? 'opacity-60' : ''}">
+      <button onclick="toggleDone(${i})" class="w-8 h-8 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${a.done ? 'bg-green-500 border-green-500 text-white' : 'border-gray-300 hover:border-green-400'}">
+        ${a.done ? '✓' : ''}
+      </button>
+      <div class="flex-1">
+        <div class="font-medium text-gray-800 ${a.done ? 'line-through' : ''}">${escHtml(a.task)}</div>
+        <div class="text-sm text-gray-500">担当: <span class="font-semibold text-green-700">${escHtml(a.member)}</span></div>
+      </div>
+      <span class="text-2xl">${a.done ? '✅' : '🧹'}</span>
+    </div>
+  `).join('');
+}
+
+function toggleDone(i) {
+  state.currentAssignments[i].done = !state.currentAssignments[i].done;
+  save(state);
+  renderToday();
+}
+
+function markAllDone() {
+  state.currentAssignments.forEach(a => a.done = true);
+  save(state);
+  renderToday();
+}
+
+function advanceWeek() {
+  // 履歴に保存（最大12週）
+  const historyEntry = {
+    weekLabel: getWeekLabel(state.weekOffset),
+    assignments: state.currentAssignments.map(a => ({...a}))
+  };
+  state.history.unshift(historyEntry);
+  if (state.history.length > 12) state.history = state.history.slice(0, 12);
+  state.weekOffset++;
+  state.currentAssignments = makeAssignments(state.members, state.tasks, state.weekOffset);
+  save(state);
+  renderToday();
+}
+
+function renderSettings() {
+  // Members
+  const ml = document.getElementById('member-list');
+  ml.innerHTML = state.members.map((m, i) => `
+    <div class="flex items-center gap-2">
+      <span class="flex-1 text-sm text-gray-700 bg-gray-50 px-3 py-1 rounded">${escHtml(m)}</span>
+      <button onclick="removeMember(${i})" class="text-red-400 hover:text-red-600 text-xs px-2 py-1">削除</button>
+    </div>
+  `).join('') || '<p class="text-gray-400 text-sm">メンバーなし</p>';
+
+  // Tasks
+  const tl = document.getElementById('task-list');
+  tl.innerHTML = state.tasks.map((t, i) => `
+    <div class="flex items-center gap-2">
+      <span class="flex-1 text-sm text-gray-700 bg-gray-50 px-3 py-1 rounded">${escHtml(t)}</span>
+      <button onclick="removeTask(${i})" class="text-red-400 hover:text-red-600 text-xs px-2 py-1">削除</button>
+    </div>
+  `).join('') || '<p class="text-gray-400 text-sm">タスクなし</p>';
+}
+
+function addMember() {
+  const input = document.getElementById('member-input');
+  const name = input.value.trim();
+  if (!name) return;
+  if (state.members.length >= 10) { alert('メンバーは最大10名です'); return; }
+  if (state.members.includes(name)) { alert('同名のメンバーが存在します'); return; }
+  state.members.push(name);
+  input.value = '';
+  save(state);
+  renderSettings();
+}
+
+function removeMember(i) {
+  state.members.splice(i, 1);
+  save(state);
+  renderSettings();
+}
+
+function addTask() {
+  const input = document.getElementById('task-input');
+  const name = input.value.trim();
+  if (!name) return;
+  if (state.tasks.includes(name)) { alert('同名のタスクが存在します'); return; }
+  state.tasks.push(name);
+  input.value = '';
+  save(state);
+  renderSettings();
+}
+
+function removeTask(i) {
+  state.tasks.splice(i, 1);
+  save(state);
+  renderSettings();
+}
+
+function regenerate() {
+  if (!confirm('現在の担当をリセットしてローテを再生成しますか？')) return;
+  state.currentAssignments = makeAssignments(state.members, state.tasks, state.weekOffset);
+  save(state);
+  showTab('today');
+}
+
+function renderHistory() {
+  const container = document.getElementById('history-list');
+  if (!state.history.length) {
+    container.innerHTML = '<p class="text-center text-gray-400">まだ履歴がありません。「次の週へ進む」で蓄積されます。</p>';
+    return;
+  }
+  container.innerHTML = state.history.map((h, hi) => `
+    <div class="bg-white rounded-xl shadow-sm p-4">
+      <div class="font-semibold text-gray-700 mb-2">${escHtml(h.weekLabel)}</div>
+      <div class="grid grid-cols-2 gap-2">
+        ${h.assignments.map(a => `
+          <div class="text-sm flex items-center gap-1 ${a.done ? 'text-green-600' : 'text-gray-500'}">
+            <span>${a.done ? '✅' : '⬜'}</span>
+            <span>${escHtml(a.task)}: ${escHtml(a.member)}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `).join('');
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// Enter key support
+document.getElementById('member-input') && document.getElementById('member-input').addEventListener('keydown', e => { if (e.key === 'Enter') addMember(); });
+document.getElementById('task-input') && document.getElementById('task-input').addEventListener('keydown', e => { if (e.key === 'Enter') addTask(); });
+
+initState();
+renderToday();
+</script>
+</body>
+</html>
